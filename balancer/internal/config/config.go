@@ -1,16 +1,14 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 
-	"pkg/logging"
-)
+	"balancer/internal/strategy"
 
-const (
-	StrategyRoundRobin string = "RoundRobin"
+	"pkg/config"
+	"pkg/logging"
 )
 
 type Config struct {
@@ -18,90 +16,82 @@ type Config struct {
 	BackendPort        int    `json:"backendport"`
 	LoadbalancerPort   int    `json:"loadbalancerport"`
 	LoadbalancerMethod string `json:"loadbalancermethod"`
+	LogLevel           string `json:"loglevel"`
 }
 
-func (c *Config) validate() error {
-	strategies := []string{StrategyRoundRobin}
-	valid := false
-	for _, s := range strategies {
-		if c.LoadbalancerMethod == s {
-			valid = true
-			break
-		}
-	}
+func (conf *Config) LoadFromFile(path string) error {
 
-	if !valid {
-		return fmt.Errorf("invalid strategy, set one of %v", strategies)
+	err := config.LoadJsonConfig(conf, path)
+	if err != nil {
+		return fmt.Errorf("Config loading error: %w", err)
 	}
 	return nil
 }
 
-func LoadFromEnv() (*Config, error) {
+func (conf *Config) LoadFromEnv() error {
 	backendName, ok := os.LookupEnv("BACKEND_NAME")
-	if !ok {
-		return nil, fmt.Errorf("could not load backend name from environment `BACKEND_NAME`")
-	}
-	backendPortStr, ok := os.LookupEnv("BACKEND_PORT")
-	if !ok {
-		return nil, fmt.Errorf("could not load backend port from environment `BACKEND_PORT`")
+	if ok {
+		logging.Debug("Seting BackendName from environment")
+		conf.BackendName = backendName
 	}
 
-	backendPort, err := strconv.Atoi(backendPortStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert backend port to an int, %s", backendPortStr)
+	backendPortStr, ok := os.LookupEnv("BACKEND_PORT")
+	if ok {
+		backendPort, err := strconv.Atoi(backendPortStr)
+		if err != nil {
+			return fmt.Errorf("found BACKEND_PORT = %s but could not convert to int", backendPortStr)
+		}
+		logging.Debug("setting backendport from environment")
+		conf.BackendPort = backendPort
 	}
 
 	loadbalancerPortStr, ok := os.LookupEnv("LOADBALANCER_PORT")
-	if !ok {
-		return nil, fmt.Errorf("could not load loadbalancer port from environment `LOADBALANCER_PORT`")
-	}
-
-	loadbalancerPort, err := strconv.Atoi(loadbalancerPortStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert loadbalancer port to an int, %s", loadbalancerPortStr)
+	if ok {
+		loadbalancerPort, err := strconv.Atoi(loadbalancerPortStr)
+		if err != nil {
+			return fmt.Errorf("found LOADBALANCER_PRT = %s but could not convert to int", loadbalancerPortStr)
+		}
+		logging.Debug("setting loadbalancerport from environment")
+		conf.LoadbalancerPort = loadbalancerPort
 	}
 
 	loadbalancerMethod, ok := os.LookupEnv("LOADBALANCER_METHOD")
-	if !ok {
-		return nil, fmt.Errorf("could not load loadbalancer method from environment `LOADBALANCER_METHOD`")
+	if ok {
+		logging.Debug("setting loadbalancemethod from environment")
+		conf.LoadbalancerMethod = loadbalancerMethod
 	}
 
-	cfg := Config{
-		BackendName:        backendName,
-		BackendPort:        backendPort,
-		LoadbalancerPort:   loadbalancerPort,
-		LoadbalancerMethod: loadbalancerMethod,
+	logLevel, ok := os.LookupEnv("LOG_LEVEL")
+	if ok {
+		logging.Debug("setting log level from environment")
+		conf.LogLevel = logLevel
 	}
 
-	err = cfg.validate()
-	if err != nil {
-		return nil, err
-	}
-	logging.Debug("Loaded configuration from environment: %+v", cfg)
-	return &cfg, nil
+	return nil
 }
 
-func LoadFromFile(path string) (*Config, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("Failed to open the config file %s: %w", path, err)
+func (conf *Config) Validate() error {
+	ok := strategy.IsValid(conf.LoadbalancerMethod)
+	valid := true
+	if !ok {
+		logging.Error("Invalid strategy %s", conf.LoadbalancerMethod)
+		valid = false
 	}
-	defer file.Close()
-
-	decoder := json.NewDecoder(file)
-
-	cfg := &Config{}
-
-	err = decoder.Decode(&cfg)
-	if err != nil {
-		return nil, fmt.Errorf("Error parsing JSON: %w", err)
+	if conf.BackendName == "" {
+		logging.Error("BackendName not set but required")
+		valid = false
+	}
+	if conf.BackendPort == 0 {
+		logging.Error("BackendPort not set but required")
+		valid = false
+	}
+	if conf.LoadbalancerPort == 0 {
+		logging.Error("LoadbalancerPort not set but required")
+		valid = false
 	}
 
-	err = cfg.validate()
-	if err != nil {
-		return nil, err
+	if !valid {
+		return fmt.Errorf("Required config values not set %v", conf)
 	}
-
-	logging.Debug("Loaded config from json: %+v", cfg)
-	return cfg, nil
+	return nil
 }

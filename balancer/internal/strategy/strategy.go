@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"balancer/internal/discovery"
+	"slices"
 
 	"pkg/logging"
 )
@@ -17,6 +18,11 @@ func NewStrategy(method string) Strategy {
 	default:
 		return &RoundRobin{}
 	}
+}
+
+func IsValid(method string) bool {
+	strategies := []string{"RoundRobin"}
+	return slices.Contains(strategies, method)
 }
 
 type RoundRobin struct{}

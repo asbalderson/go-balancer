@@ -1,4 +1,5 @@
 {
+    "loglevel": "debug",
     "name": "blue",
     "port": 8080
 }

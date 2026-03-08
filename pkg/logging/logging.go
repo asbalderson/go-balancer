@@ -15,6 +15,24 @@ const (
 	SILENT = 4
 )
 
+func SetLogLevel(level string) error {
+	switch level {
+	case "debug":
+		Level = DEBUG
+	case "info":
+		Level = INFO
+	case "warning":
+		Level = WARN
+	case "error":
+		Level = ERROR
+	case "silent":
+		Level = SILENT
+	default:
+		return fmt.Errorf("Log level not Valid: %s", level)
+	}
+	return nil
+}
+
 func Debug(input string, args ...any) {
 	if Level > DEBUG {
 		return
