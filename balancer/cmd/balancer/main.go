@@ -12,6 +12,7 @@ import (
 	"balancer/internal/config"
 	"balancer/internal/discovery"
 	"balancer/internal/handlers"
+	pkgconf "pkg/config"
 	"pkg/logging"
 )
 
@@ -20,27 +21,22 @@ func main() {
 		"/etc/balancer/config.json",
 		"config.json",
 	}
+	conf := &config.Config{}
 	// consider a kubeconf config value for running locally.
-	var cfg *config.Config
-	var err error
-
-	for _, path := range paths {
-		cfg, err = config.LoadFromFile(path)
-		if err == nil {
-			break
+	err := pkgconf.Load(conf, paths)
+	if err != nil {
+		logging.Error("Failed to load the config %v", err)
+		os.Exit(1)
+	}
+	if conf.LogLevel != "" {
+		err := logging.SetLogLevel(conf.LogLevel)
+		if err != nil {
+			logging.Error("invalid log level %s", conf.LogLevel)
+			os.Exit(1)
 		}
 	}
 
-	if err != nil {
-		cfg, err = config.LoadFromEnv()
-	}
-
-	if err != nil {
-		logging.Error("Failed to load a config from any path or env, %v", err)
-		os.Exit(1)
-	}
-
-	logging.Debug("We loaded the config from main: %v\n", cfg)
+	logging.Debug("Loaded the config from main: %v", conf)
 
 	stopCh := make(chan struct{})
 
@@ -49,16 +45,16 @@ func main() {
 		logging.Error("Failed to create backend factory: %v", err)
 		os.Exit(1)
 	}
-	backends := discovery.GetBackends(factory, cfg.BackendName)
+	backends := discovery.GetBackends(factory, conf.BackendName)
 	factory.Start(stopCh)
 	// consider using cache.WaitForCacheSync(stopCh, endpointInformer.HasSynced) so you can capture bool out for errors
 	factory.WaitForCacheSync(stopCh)
 
-	handler := handlers.NewBalanceHandler(cfg.BackendName, cfg.BackendPort, cfg.LoadbalancerPort, cfg.LoadbalancerMethod, backends)
+	handler := handlers.NewBalanceHandler(conf.BackendName, conf.BackendPort, conf.LoadbalancerPort, conf.LoadbalancerMethod, backends)
 	mux := http.NewServeMux()
 	handler.Register(mux)
 	server := http.Server{
-		Addr:         fmt.Sprintf(":%d", cfg.LoadbalancerPort),
+		Addr:         fmt.Sprintf(":%d", conf.LoadbalancerPort),
 		Handler:      mux,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,

@@ -6,6 +6,7 @@ metadata:
 data:
   config.json: |
     {
+      "loglevel": "debug",
       "backendname": "backend-service",
       "backendport": 8080,
       "loadbalancerport": 8080,

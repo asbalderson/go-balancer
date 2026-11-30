@@ -1,4 +1,4 @@
-.PHONY: help run test lint lint-fix imports build clean docker-build docker-build-backend docker-build-balancer kind kind-delete k8s-deploy k8s-deploy-backend k8s-deploy-balancer k8s-delete k8s-delete-backend k8s-delete-balancer k8s-load-image k8s-load-backend-image k8s-load-balancer-image k8s-status k8s-test k8s-test-backend-status k8s-test-backend-ping k8s-test-balancer-status k8s-test-balancer-ping k8s-update-backend k8s-update-balancer k8s-restart-backend k8s-restart-balancer
+.PHONY: help run test lint lint-fix imports build clean docker-build docker-build-backend docker-build-balancer kind kind-delete k8s-deploy k8s-deploy-backend k8s-deploy-balancer k8s-delete k8s-delete-backend k8s-delete-balancer k8s-load-image k8s-load-backend-image k8s-load-balancer-image k8s-status k8s-test k8s-test-backend-status k8s-test-backend-ping k8s-test-balancer-status k8s-test-balancer-ping k8s-update k8s-update-backend k8s-update-balancer k8s-restart-backend k8s-restart-balancer
 
 # Set PATH to include Go binaries
 export PATH := $(HOME)/go/bin:$(PATH)
@@ -45,6 +45,7 @@ help:
 	@echo "  make k8s-deploy                - Deploy both backend and balancer"
 	@echo "  make k8s-deploy-backend       - Deploy backend only"
 	@echo "  make k8s-deploy-balancer      - Deploy balancer only"
+	@echo "  make k8s-update               - Rebuild, reload, and restart both"
 	@echo "  make k8s-update-backend       - Rebuild, reload, and restart backend"
 	@echo "  make k8s-update-balancer      - Rebuild, reload, and restart balancer"
 	@echo "  make k8s-restart-backend      - Restart backend pods (no rebuild)"
@@ -183,7 +184,9 @@ k8s-restart-backend:
 	kubectl rollout status deployment/backend -n go-balancer
 	@echo "Backend restarted!"
 
-k8s-update-backend: docker-build-backend k8s-load-backend-image k8s-restart-backend
+k8s-update-backend: docker-build-backend k8s-load-backend-image
+	kubectl apply -f k8s/configmap.yaml
+	@make k8s-restart-backend
 	@echo "Backend updated successfully!"
 	@echo ""
 	@make k8s-status
@@ -204,10 +207,15 @@ k8s-restart-balancer:
 	kubectl rollout status deployment/balancer -n go-balancer
 	@echo "Balancer restarted!"
 
-k8s-update-balancer: docker-build-balancer k8s-load-balancer-image k8s-restart-balancer
+k8s-update-balancer: docker-build-balancer k8s-load-balancer-image
+	kubectl apply -f k8s/balancer-configmap.yaml
+	@make k8s-restart-balancer
 	@echo "Balancer updated successfully!"
 	@echo ""
 	@make k8s-status
+
+k8s-update: k8s-update-backend k8s-update-balancer
+	@echo "All components updated!"
 
 k8s-deploy: k8s-deploy-backend k8s-deploy-balancer
 	@echo "All components deployed!"
