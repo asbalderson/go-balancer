@@ -31,11 +31,12 @@ Build a working load balancer in Go deployed to Kubernetes (kind) to learn:
 - Backend accessible only through balancer (ClusterIP)
 - Makefile targets for build, deploy, update, and test workflows
 
-### Phase 3a: Shared Libraries - COMPLETE
+### Phase 3a: Shared Libraries - IN PROGRESS
 - `pkg/logging/` — leveled logging (DEBUG, INFO, WARN, ERROR)
 - `pkg/config/` — `ConfigLoader` interface, shared `Load()` orchestrator, `LoadJsonConfig` helper
 - Both backend and balancer use shared packages
 - 12-factor config pattern: file defaults, env var overrides
+- Still TODO: `pkg/handlers/` — shared `WriteJSON`, `GetPodName`, server startup (see Phase 3b)
 
 ### Phase 2c: Testing - IN PROGRESS
 Current focus. See details below.
@@ -290,10 +291,23 @@ Handler tests should target the final API. Refactoring handlers first means you 
 - `getPodName()` — identical in both
 - JSON response pattern (set content-type, encode, handle errors)
 
+**Duplicated code between backend and balancer main.go:**
+- Server creation with identical timeouts (Read: 15s, Write: 15s, Idle: 60s)
+- Goroutine for `ListenAndServe`
+- Signal handling (`os.Interrupt`, `syscall.SIGTERM`)
+- Graceful shutdown with `context.WithTimeout`
+- The only differences: which handler gets created and which port it listens on
+
 **Extraction candidates for `pkg/handlers/`:**
 - `WriteJSON(w, status, data)` — shared JSON response helper
 - `GetPodName()` / `GetPodIP()` — Downward API helpers
 - Handler interface — common `Register(mux)` pattern both handlers share
+
+**Extraction candidates for `pkg/server/`:**
+- Server creation with standard timeouts
+- Signal handling + graceful shutdown
+- Could look something like: pass in a port and a handler that implements `Register(mux)`, get back a running server that shuts down cleanly
+- Both `main.go` files shrink to: load config, create handler, start server
 
 **Functional options pattern for constructors:**
 `NewBalanceHandler` currently takes 5 positional args and growing. Refactor to:
@@ -313,24 +327,104 @@ Each `With...` function returns an `Option` type. The constructor applies defaul
 
 **Success criteria:**
 - Both handlers use shared `WriteJSON`, `GetPodName`
+- Both `main.go` files use shared server startup
 - `NewBalanceHandler` uses functional options
 - All existing functionality preserved
 - Handler tests written against the final API
 
 ---
 
-## Phase 3c: Future Enhancements
+## Phase 4: Observability & Metrics
 
-Ideas for after testing and refactoring are solid:
+**Focus:** Instrument the system, make it observable, use metrics to drive load balancing decisions.
 
-- **Additional strategies**: LeastConnections, Random, Weighted
-- **Health checking**: Active health checks, remove unhealthy backends from rotation
-- **Request retry**: Try different backend on failure
-- **Circuit breaker**: Stop sending to failing backends, auto-recover
-- **Metrics**: Prometheus `/metrics` endpoint, request counts, latency
-- **Structured logging**: Migrate to `slog` (stdlib since Go 1.21)
-- **Graceful shutdown improvements**: Drain in-flight requests
-- **Multiple LB replicas**: Handle independent round-robin counters
+**Go topics introduced:** Prometheus client library, HTTP middleware, struct embedding for metric wrappers.
+
+### 4a: Prometheus Metrics
+- Add `prometheus/client_golang` dependency
+- Instrument balancer with: request count (by backend), latency histogram, active connections gauge, backend health gauge
+- Expose `/metrics` endpoint on the balancer
+- Deploy Prometheus into kind cluster to scrape metrics
+- Deploy Grafana for dashboards
+- Builds on existing handler code — metrics are typically added via HTTP middleware wrapping
+
+**How the pieces fit (pull model):**
+1. **Record** — the client library keeps counters/histograms in process memory. Code updates them as requests happen.
+2. **Expose** — `/metrics` is just another route on the mux (handler provided by the library, `promhttp`). It prints current values as plain text.
+3. **Scrape** — the Prometheus server (running separately in kind) GETs `/metrics` every ~15s and stores the time series. Grafana graphs what Prometheus stored.
+- The app never pushes metrics anywhere — Prometheus pulls. Prometheus finds pods using K8s service discovery, the same endpoint-watching idea the balancer already uses.
+
+**Where each metric gets recorded:**
+| Metric | Where | Why |
+|---|---|---|
+| Request count, latency histogram (per route/status) | Middleware wrapping the mux | Generic, applies to every request, same before/after shape as logging middleware |
+| Request count by backend | In or near the proxy `Rewrite` closure | Middleware doesn't know which backend was picked — that decision happens inside `Rewrite` |
+| Active connections gauge | Middleware (increment on entry, decrement on exit) | Wraps the whole request lifetime |
+| Backend health gauge | Discovery informer callbacks | Changes when endpoints change, not per request |
+
+**Gotchas:**
+- Recording status code in middleware requires wrapping `http.ResponseWriter` — you can't read the status back after `WriteHeader`. A small struct that embeds `ResponseWriter` and records the code is the standard fix (this is the struct embedding topic).
+- `promhttp` ships ready-made instrumentation middleware. Write the logging middleware by hand first (Phase 3b), then the library helpers will make sense instead of being magic.
+- Keep label values low-cardinality: route patterns and backend addresses are fine, full URLs or request IDs are not (each unique label value is a separate time series).
+
+**Prerequisites:** logging middleware + `pkg/server` from Phase 3b, so `/metrics` registration and the metrics middleware can be wired in one place for both services.
+
+### 4b: Load-Based Strategy
+- Add a `LeastConnections` or `WeightedResponse` strategy using live metrics
+- Track active connections or response times per backend
+- Strategy picks the least-loaded backend instead of pure round-robin
+- Contrived load endpoint on backend — `GET /load?duration=5s` that burns CPU or adds delay
+- Demonstrate the strategy shifting traffic away from slow backends
+
+### 4c: Persistent State (Redis)
+- Store request counts in Redis so they survive pod restarts
+- Share counts across multiple balancer replicas
+- Redis Go client (`go-redis`) uses `context.Context` on every call — natural introduction to threading context through your own code
+- Deploy Redis into kind cluster
+- Connection management, retries, timeouts
+
+---
+
+## Phase 5: Structured Logging & Config Watching
+
+**Focus:** Production-grade logging and dynamic configuration.
+
+**Go topics introduced:** `context.Context` propagation, `slog` structured logging, file watchers, goroutine lifecycle management with context cancellation.
+
+### 5a: Structured Logging (slog)
+- Migrate from `pkg/logging` to `slog` (stdlib since Go 1.21)
+- JSON output for log aggregators
+- Context-aware logging — attach request IDs to log lines via `r.Context()`
+- Deploy Loki + Grafana into kind for log aggregation across pods
+- Middleware that injects request ID into context, logger reads it back out
+
+### 5b: Config File Watcher
+- Watch config file for changes, reload without pod restart
+- Use `fsnotify` or poll-based watcher running in a goroutine
+- Goroutine needs a `context.Context` for lifecycle — when the balancer shuts down, the watcher goroutine needs to stop cleanly
+- This is where you write your own context-aware code: `select` on context.Done() vs file change events
+- Hot-reload strategy changes (switch from RoundRobin to LeastConnections without restart)
+
+### 5c: Environment Watcher / Config Reconciliation
+- Periodically check env vars or a config source for changes
+- Reconcile current config vs desired config
+- Use `context.WithCancel` to manage the watcher goroutine lifecycle
+- Use channels to communicate config changes back to the handler
+- Ties together: goroutines, channels for data (not just signals), context cancellation, select
+
+---
+
+## Phase 6: Resilience
+
+**Focus:** Handle failure gracefully.
+
+**Go topics introduced:** Custom error types (`errors.Is`/`errors.As`), retry patterns, state machines.
+
+- **Request retry**: On backend failure, try a different backend (with configurable max attempts)
+- **Circuit breaker**: Track failure rates per backend, temporarily remove failing backends from rotation, auto-recover after cooldown
+- **Health checking**: Active health probes from balancer to backends, separate from K8s endpoint discovery
+- **Graceful shutdown**: Drain in-flight requests before stopping, `context.WithTimeout` on shutdown
+- **Custom error types**: `BackendUnavailableError`, `CircuitOpenError` — use `errors.Is`/`errors.As` for typed error handling
 
 ---
 
