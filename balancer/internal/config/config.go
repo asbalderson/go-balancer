@@ -5,10 +5,10 @@ import (
 	"os"
 	"strconv"
 
-	"balancer/internal/strategy"
-
 	"pkg/config"
 	"pkg/logging"
+
+	"balancer/internal/strategy"
 )
 
 type Config struct {

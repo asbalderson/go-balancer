@@ -1,18 +1,14 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
+
+	pkgconf "pkg/config"
+	"pkg/logging"
+	"pkg/server"
 
 	"backend/internal/config"
 	"backend/internal/handlers"
-	pkgconf "pkg/config"
-	"pkg/logging"
 )
 
 func main() {
@@ -35,32 +31,6 @@ func main() {
 		}
 	}
 
-	stopCh := make(chan struct{})
-
 	handler := handlers.NewServiceHandler(conf.ServiceName)
-
-	mux := http.NewServeMux()
-	handler.Register(mux)
-	server := http.Server{
-		Addr:         fmt.Sprintf(":%d", conf.Port),
-		Handler:      mux,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
-	go func() {
-		logging.Info("Starting server on %s", server.Addr)
-		server.ListenAndServe()
-	}()
-	go func() {
-		<-stopCh
-		logging.Warning("Stopping server")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		server.Shutdown(ctx)
-	}()
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
-	close(stopCh)
+	server.Run(handler, conf.Port)
 }

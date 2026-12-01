@@ -1,10 +1,11 @@
 package strategy
 
 import (
-	"balancer/internal/discovery"
 	"slices"
 
 	"pkg/logging"
+
+	"balancer/internal/discovery"
 )
 
 type Strategy interface {

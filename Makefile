@@ -1,4 +1,4 @@
-.PHONY: help run test lint lint-fix imports build clean docker-build docker-build-backend docker-build-balancer kind kind-delete k8s-deploy k8s-deploy-backend k8s-deploy-balancer k8s-delete k8s-delete-backend k8s-delete-balancer k8s-load-image k8s-load-backend-image k8s-load-balancer-image k8s-status k8s-test k8s-test-backend-status k8s-test-backend-ping k8s-test-balancer-status k8s-test-balancer-ping k8s-update k8s-update-backend k8s-update-balancer k8s-restart-backend k8s-restart-balancer
+.PHONY: help run test test-coverage tidy check lint lint-fix fmt fmt-check imports build clean docker-build docker-build-backend docker-build-balancer kind kind-delete k8s-deploy k8s-deploy-backend k8s-deploy-balancer k8s-delete k8s-delete-backend k8s-delete-balancer k8s-load-image k8s-load-backend-image k8s-load-balancer-image k8s-status k8s-test k8s-test-backend-status k8s-test-backend-ping k8s-test-balancer-status k8s-test-balancer-ping k8s-update k8s-update-backend k8s-update-balancer k8s-restart-backend k8s-restart-balancer
 
 # Set PATH to include Go binaries
 export PATH := $(HOME)/go/bin:$(PATH)
@@ -12,6 +12,20 @@ DOCKER_TAG ?= latest
 # Kind cluster configuration
 KIND_CLUSTER_NAME ?= go-balancer
 
+# Go module directories in the workspace
+GO_MODULES := backend balancer pkg
+
+# Run a command inside each Go module. Keeps going after a failure so every
+# module reports, then fails at the end if any module failed.
+define for_each_module
+	@failed=""; \
+	for m in $(GO_MODULES); do \
+		echo "==> $$m"; \
+		(cd $$m && $(1)) || failed="$$failed $$m"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "Failed in:$$failed"; exit 1; fi
+endef
+
 # Backend configuration
 BACKEND_REPLICAS ?= 3
 
@@ -24,12 +38,17 @@ help:
 	@echo ""
 	@echo "Development:"
 	@echo "  make run          - Run the backend service"
-	@echo "  make test         - Run all tests"
-	@echo "  make lint         - Run golangci-lint checks"
-	@echo "  make lint-fix     - Run golangci-lint and auto-fix issues"
-	@echo "  make imports      - Fix import order and formatting"
-	@echo "  make build        - Build backend binary"
+	@echo "  make test         - Run tests in all modules"
+	@echo "  make test-coverage - Run tests with coverage in all modules"
+	@echo "  make lint         - Run golangci-lint in all modules"
+	@echo "  make lint-fix     - Run golangci-lint with auto-fix in all modules"
+	@echo "  make fmt          - Format Go code in backend, balancer, and pkg"
+	@echo "  make fmt-check    - List unformatted Go files (fails if any)"
+	@echo "  make imports      - Fix import order in all modules"
+	@echo "  make tidy         - Run go mod tidy in all modules"
+	@echo "  make build        - Build backend and balancer binaries into bin/"
 	@echo "  make clean        - Clean build artifacts"
+	@echo "  make check        - Format, lint, and test"
 	@echo ""
 	@echo "Docker:"
 	@echo "  make docker-build          - Build Docker images for both backend and balancer"
@@ -75,49 +94,61 @@ run:
 # Run all tests
 test:
 	@echo "Running all tests..."
-	cd backend && go test -v ./...
+	$(call for_each_module,go test -v ./...)
 
 # Run tests with coverage
 test-coverage:
 	@echo "Running tests with coverage..."
-	cd backend && go test -cover ./...
+	$(call for_each_module,go test -cover ./...)
 
 # Run golangci-lint
 lint:
 	@echo "Running golangci-lint..."
-	cd backend && golangci-lint run ./...
+	$(call for_each_module,golangci-lint run ./...)
 
 # Run golangci-lint with auto-fix
 lint-fix:
 	@echo "Running golangci-lint with auto-fix..."
-	cd backend && golangci-lint run --fix ./...
+	$(call for_each_module,golangci-lint run --fix ./...)
 
-# Build backend binary
+# Build backend and balancer binaries
 build:
-	@echo "Building backend..."
-	cd backend && go build -o ../bin/backend cmd/backend/main.go
-	@echo "Binary created at: bin/backend"
+	@echo "Building backend and balancer..."
+	cd backend && go build -o ../bin/backend ./cmd/backend
+	cd balancer && go build -o ../bin/balancer ./cmd/balancer
+	@echo "Binaries created at: bin/backend, bin/balancer"
 
 # Clean build artifacts
 clean:
 	@echo "Cleaning build artifacts..."
 	rm -rf bin/
-	cd backend && go clean
+	$(call for_each_module,go clean)
 
 # Format code
 fmt:
 	@echo "Formatting Go code..."
-	cd backend && go fmt ./...
+	gofmt -w $(GO_MODULES)
+
+# Check formatting without changing files
+fmt-check:
+	@echo "Checking Go formatting..."
+	@unformatted=$$(gofmt -l $(GO_MODULES)); \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted files:"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+	@echo "All Go files formatted"
 
 # Fix imports (order and format)
 imports:
 	@echo "Fixing imports..."
-	cd backend && gci write -s standard -s default -s localmodule .
+	$(call for_each_module,gci write -s standard -s default -s localmodule .)
 
 # Run go mod tidy
 tidy:
 	@echo "Tidying Go modules..."
-	cd backend && go mod tidy
+	$(call for_each_module,go mod tidy)
 
 # Quick check - format, lint, and test
 check: fmt lint test

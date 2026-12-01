@@ -50,7 +50,7 @@ func NewServiceHandler(serviceName string) *ServiceHandler {
 	}
 }
 
-func (s ServiceHandler) Register(mux *http.ServeMux) {
+func (s *ServiceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/status", s.status)
 	mux.HandleFunc("/ping", s.ping)
 }

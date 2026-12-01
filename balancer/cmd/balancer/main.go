@@ -1,19 +1,15 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
+
+	pkgconf "pkg/config"
+	"pkg/logging"
+	"pkg/server"
 
 	"balancer/internal/config"
 	"balancer/internal/discovery"
 	"balancer/internal/handlers"
-	pkgconf "pkg/config"
-	"pkg/logging"
 )
 
 func main() {
@@ -39,6 +35,7 @@ func main() {
 	logging.Debug("Loaded the config from main: %v", conf)
 
 	stopCh := make(chan struct{})
+	defer close(stopCh)
 
 	factory, err := discovery.GetBackendFactory("")
 	if err != nil {
@@ -51,30 +48,7 @@ func main() {
 	factory.WaitForCacheSync(stopCh)
 
 	handler := handlers.NewBalanceHandler(conf.BackendName, conf.BackendPort, conf.LoadbalancerPort, conf.LoadbalancerMethod, backends)
-	mux := http.NewServeMux()
-	handler.Register(mux)
-	server := http.Server{
-		Addr:         fmt.Sprintf(":%d", conf.LoadbalancerPort),
-		Handler:      mux,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
 
-	go func() {
-		logging.Info("Starting server on %s", server.Addr)
-		server.ListenAndServe()
-	}()
+	server.Run(handler, conf.LoadbalancerPort)
 
-	go func() {
-		<-stopCh
-		logging.Warning("Stopping server")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		server.Shutdown(ctx)
-	}()
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
-	close(stopCh)
 }
