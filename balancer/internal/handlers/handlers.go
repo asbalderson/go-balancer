@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"pkg/logging"
+
 	"balancer/internal/discovery"
 	"balancer/internal/strategy"
-
-	"pkg/logging"
 )
 
 type StatusResponse struct {
@@ -68,7 +68,7 @@ func (bh *BalanceHandler) selectBackend(requests int) discovery.Backend {
 	return bh.Strategy.Next(bh.Backends.GetAll(), requests)
 }
 
-func (bh BalanceHandler) Register(mux *http.ServeMux) {
+func (bh *BalanceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/status", bh.status)
 	mux.HandleFunc("/next-backend", bh.nextBackend)
 	mux.Handle("/", bh.Proxy)
