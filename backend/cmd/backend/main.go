@@ -32,5 +32,5 @@ func main() {
 	}
 
 	handler := handlers.NewServiceHandler(conf.ServiceName)
-	server.Run(handler, conf.Port)
+	server.Run(handler, conf.ServiceName, conf.Port)
 }

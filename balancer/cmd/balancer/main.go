@@ -49,6 +49,6 @@ func main() {
 
 	handler := handlers.NewBalanceHandler(conf.BackendName, conf.BackendPort, conf.LoadbalancerPort, conf.LoadbalancerMethod, backends)
 
-	server.Run(handler, conf.LoadbalancerPort)
+	server.Run(handler, conf.BackendName, conf.LoadbalancerPort)
 
 }
