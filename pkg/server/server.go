@@ -10,15 +10,22 @@ import (
 	"time"
 
 	"pkg/logging"
+	"pkg/responseutil"
 )
 
 type RouteRegistrar interface {
 	Register(mux *http.ServeMux)
 }
 
-func Run(r RouteRegistrar, port int) error {
+func Run(reg RouteRegistrar, serviceName string, port int) error {
 	mux := http.NewServeMux()
-	r.Register(mux)
+
+	startTime := time.Now().Format(time.RFC3339)
+	status := func(w http.ResponseWriter, r *http.Request) {
+		responseutil.WriteJSON(w, http.StatusOK, getStatus(serviceName, startTime))
+	}
+	mux.HandleFunc("/status", status)
+	reg.Register(mux)
 	s := http.Server{
 		Addr:         fmt.Sprintf(":%d", port),
 		Handler:      mux,

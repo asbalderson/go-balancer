@@ -1,22 +1,21 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"sync"
 	"time"
 
 	"pkg/logging"
+	"pkg/responseutil"
 
 	"balancer/internal/discovery"
 	"balancer/internal/strategy"
 )
 
-type StatusResponse struct {
+/* type StatusResponse struct {
 	PodName            string `json:"podname"`
 	PodIP              string `json:"podip"`
 	BackendName        string `json:"servicename"`
@@ -26,6 +25,7 @@ type StatusResponse struct {
 	ConnectedHosts     int    `json:"connectedhosts"`
 	StartTime          string `json:"starttime"`
 }
+*/
 
 type NextResponse struct {
 	NextHost string `json:"nexthost"`
@@ -69,22 +69,8 @@ func (bh *BalanceHandler) selectBackend(requests int) discovery.Backend {
 }
 
 func (bh *BalanceHandler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("/status", bh.status)
 	mux.HandleFunc("/next-backend", bh.nextBackend)
 	mux.Handle("/", bh.Proxy)
-}
-
-func getPodName() string {
-	podname, ok := os.LookupEnv("POD_NAME")
-	if !ok {
-		hostname, err := os.Hostname()
-		if err != nil {
-			hostname = "unknown"
-			logging.Warning("Unable to determine pod name, using unknown")
-		}
-		podname = hostname
-	}
-	return podname
 }
 
 func (bh *BalanceHandler) nextBackend(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +84,7 @@ func (bh *BalanceHandler) nextBackend(w http.ResponseWriter, r *http.Request) {
 	next := NextResponse{
 		NextHost: host,
 	}
-	writeJSON(w, http.StatusOK, next)
+	responseutil.WriteJSON(w, http.StatusOK, next)
 }
 
 func (bh *BalanceHandler) createProxy() {
@@ -121,37 +107,5 @@ func (bh *BalanceHandler) createProxy() {
 			logging.Error("Proxy error: %v", err)
 			w.WriteHeader(http.StatusBadGateway)
 		},
-	}
-}
-
-func (bh *BalanceHandler) status(w http.ResponseWriter, r *http.Request) {
-	podname := getPodName()
-	logging.Debug("Status requsted")
-	podip, ok := os.LookupEnv("POD_IP")
-	if !ok {
-		podip = "127.0.0.1"
-	}
-
-	response := StatusResponse{
-		PodName:            podname,
-		PodIP:              podip,
-		BackendName:        bh.BackendName,
-		BackendPort:        bh.BackendPort,
-		LoadbalancerPort:   bh.LoadbalancerPort,
-		LoadbalancerMethod: bh.LoadbalancerMethod,
-		StartTime:          bh.StartTime,
-		ConnectedHosts:     len(bh.Backends.GetAll()),
-	}
-	writeJSON(w, http.StatusOK, response)
-	logging.Debug("Sent status: %v", response)
-}
-
-func writeJSON(w http.ResponseWriter, status int, data interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	// Encoding errors are uncommon so we just log the error. I bet they never happen
-	// with this code
-	if err := json.NewEncoder(w).Encode(data); err != nil {
-		logging.Error("Failed to encode response json: %v", err)
 	}
 }
