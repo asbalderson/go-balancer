@@ -7,6 +7,11 @@ type StatusResponse struct {
 	PodIP       string `json:"podip"`
 	ServiceName string `json:"servicename"`
 	StartTime   string `json:"starttime"`
+	Details     any    `json:"details,omitempty"`
+}
+
+type StatusDetailer interface {
+	StatusDetails() any
 }
 
 func getStatus(serviceName string, startTime string) StatusResponse {

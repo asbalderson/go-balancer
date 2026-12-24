@@ -6,7 +6,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"sync"
-	"time"
 
 	"pkg/logging"
 	"pkg/responseutil"
@@ -14,18 +13,6 @@ import (
 	"balancer/internal/discovery"
 	"balancer/internal/strategy"
 )
-
-/* type StatusResponse struct {
-	PodName            string `json:"podname"`
-	PodIP              string `json:"podip"`
-	BackendName        string `json:"servicename"`
-	BackendPort        int    `json:"backendport"`
-	LoadbalancerPort   int    `json:"loadbalancerport"`
-	LoadbalancerMethod string `json:"loadbalancermethod"`
-	ConnectedHosts     int    `json:"connectedhosts"`
-	StartTime          string `json:"starttime"`
-}
-*/
 
 type NextResponse struct {
 	NextHost string `json:"nexthost"`
@@ -36,7 +23,6 @@ type BalanceHandler struct {
 	BackendPort        int
 	LoadbalancerPort   int
 	LoadbalancerMethod string
-	StartTime          string
 	Backends           *discovery.BackendList
 	Requests           int
 	Strategy           strategy.Strategy
@@ -56,12 +42,25 @@ func NewBalanceHandler(
 		BackendPort:        backendPort,
 		LoadbalancerPort:   loadbalancerPort,
 		LoadbalancerMethod: loadbalancerMethod,
-		StartTime:          time.Now().Format(time.RFC3339),
 		Backends:           backends,
 		Strategy:           strategy.NewStrategy(loadbalancerMethod),
 	}
 	bh.createProxy()
 	return bh
+}
+
+type BalancerDetails struct {
+	LoadbalancerPort   int    `json:"loadbalancerport"`
+	LoadbalancerMethod string `json:"loadbalancermethod"`
+	ConnectedHosts     int    `json:"connectedhosts"`
+}
+
+func (bh *BalanceHandler) StatusDetails() any {
+	return BalancerDetails{
+		LoadbalancerPort:   bh.LoadbalancerPort,
+		LoadbalancerMethod: bh.LoadbalancerMethod,
+		ConnectedHosts:     len(bh.Backends.GetAll()),
+	}
 }
 
 func (bh *BalanceHandler) selectBackend(requests int) discovery.Backend {
