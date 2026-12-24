@@ -21,8 +21,13 @@ func Run(reg RouteRegistrar, serviceName string, port int) error {
 	mux := http.NewServeMux()
 
 	startTime := time.Now().Format(time.RFC3339)
+	detailer, ok := reg.(StatusDetailer)
 	status := func(w http.ResponseWriter, r *http.Request) {
-		responseutil.WriteJSON(w, http.StatusOK, getStatus(serviceName, startTime))
+		serverStatus := getStatus(serviceName, startTime)
+		if ok {
+			serverStatus.Details = detailer.StatusDetails()
+		}
+		responseutil.WriteJSON(w, http.StatusOK, serverStatus)
 	}
 	mux.HandleFunc("/status", status)
 	reg.Register(mux)
