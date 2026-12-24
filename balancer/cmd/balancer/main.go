@@ -49,6 +49,10 @@ func main() {
 
 	handler := handlers.NewBalanceHandler(conf.BackendName, conf.BackendPort, conf.LoadbalancerPort, conf.LoadbalancerMethod, backends)
 
-	server.Run(handler, conf.BackendName, conf.LoadbalancerPort)
+	err = server.Run(handler, conf.LoadbalancerPort)
+	if err != nil {
+		logging.Error("server launch failed: %v", err)
+		os.Exit(1)
+	}
 
 }

@@ -369,12 +369,48 @@ Each `With...` function returns an `Option` type. The constructor applies defaul
 
 **Prerequisites:** logging middleware + `pkg/server` from Phase 3b, so `/metrics` registration and the metrics middleware can be wired in one place for both services.
 
-### 4b: Load-Based Strategy
-- Add a `LeastConnections` or `WeightedResponse` strategy using live metrics
-- Track active connections or response times per backend
-- Strategy picks the least-loaded backend instead of pure round-robin
-- Contrived load endpoint on backend — `GET /load?duration=5s` that burns CPU or adds delay
-- Demonstrate the strategy shifting traffic away from slow backends
+### 4b: Load Simulation & Smarter Strategies
+
+**Goal:** Make one backend look busy on demand, then watch the balancer route around it.
+
+**Go topics introduced:** concurrency-safe counters (`sync/atomic` / mutex), interface redesign, goroutines with `time.Ticker`, streaming with `io.Copy`.
+
+**Suggested order:** load endpoints → simple strategies → open-call tracking + least connections → large transfers → resource polling.
+
+#### 1. Load endpoints on the backend
+Everything else depends on being able to make a single backend busy.
+- **Slow responses** — e.g. `GET /load?delay=5s`, handler sleeps. Easiest, and the most useful for open-call routing (slow requests pile up as open connections).
+- **CPU burn** — spin for a duration. Only meaningful with CPU `resources.limits` set in `deployment.yaml`, otherwise one pod can take the whole kind node.
+- **Memory** — allocate and hold a chunk for a duration. Good for resource-based routing, and for watching K8s OOM-kill a pod that exceeds its memory limit.
+
+#### 2. Simple strategies (warm-up)
+- **Random** and **weighted round-robin** — new types implementing `Strategy`, plus entries in `IsValid` and `NewStrategy`.
+- Low risk way to get comfortable with the `Strategy` interface before redesigning it.
+
+#### 3. Open-call tracking + least connections
+- **The current `Strategy` interface can't support this:** `Next(backends, requests)` only gets a global request count. Least connections needs open calls *per backend*. Redesign the interface so RoundRobin keeps working and LeastConnections gets what it needs.
+- **Track open calls per backend:** increment when a request is proxied, decrement when it finishes. Requests run concurrently, so the counters must be safe for concurrent use (`sync/atomic` or a mutex).
+- **The tricky part:** the backend is chosen inside `Rewrite`, but "request finished" happens elsewhere. Need to carry "which backend did I pick" from start to end of the request. One standard approach: choose the backend in a wrapper around the proxy (knows when the proxy call returns) instead of in `Rewrite` — the middleware pattern, used for real.
+- **Bonus:** add open calls per backend to the balancer's `StatusDetails` so `/status` shows routing decisions live.
+
+#### 4. Large file transfers
+- Simulate non-JSON traffic: large downloads/uploads of configurable size.
+- **Gotcha:** the server's 15s `WriteTimeout` (balancer *and* backend) will cut off long transfers. This is where configurable timeouts in `pkg/server` (e.g. `WithWriteTimeout` functional options) become genuinely needed, not just practice.
+- **Streaming:** copy data in chunks with `io.Copy` rather than loading whole files into memory. `ReverseProxy` already streams.
+
+#### 5. Resource-based routing
+- The balancer needs to *learn* each backend's load. Hands-on approach: backends report load (e.g. in their own `/status` details), balancer polls every few seconds.
+- Polling is a goroutine with a `time.Ticker`, stopped cleanly via `stopCh` or a `context.Context` — a stepping stone to the Phase 5 watcher goroutines.
+- Prometheus metrics (4a) are the production version of the same idea.
+
+#### Generating load
+- Use a load tool such as `hey` (request count + concurrency) to send many requests at once.
+- Add Makefile targets for demos, e.g. "hammer the balancer" and "make one backend slow", so each scenario is one command.
+
+**Success criteria:**
+- Make one backend slow, send concurrent traffic, and see least connections shift traffic away from it (visible in `/status` and backend `/ping` counts)
+- Large transfers complete through the balancer without timeouts
+- Strategy selectable via config: RoundRobin, Random, Weighted, LeastConnections
 
 ### 4c: Persistent State (Redis)
 - Store request counts in Redis so they survive pod restarts

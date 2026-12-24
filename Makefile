@@ -217,6 +217,7 @@ k8s-restart-backend:
 
 k8s-update-backend: docker-build-backend k8s-load-backend-image
 	kubectl apply -f k8s/configmap.yaml
+	sed 's/replicas: .*/replicas: $(BACKEND_REPLICAS)/' k8s/deployment.yaml | kubectl apply -f -
 	@make k8s-restart-backend
 	@echo "Backend updated successfully!"
 	@echo ""
@@ -240,6 +241,7 @@ k8s-restart-balancer:
 
 k8s-update-balancer: docker-build-balancer k8s-load-balancer-image
 	kubectl apply -f k8s/balancer-configmap.yaml
+	sed 's/replicas: .*/replicas: $(BALANCER_REPLICAS)/' k8s/balancer-deployment.yaml | kubectl apply -f -
 	@make k8s-restart-balancer
 	@echo "Balancer updated successfully!"
 	@echo ""

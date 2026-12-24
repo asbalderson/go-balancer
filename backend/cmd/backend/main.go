@@ -31,6 +31,10 @@ func main() {
 		}
 	}
 
-	handler := handlers.NewServiceHandler(conf.ServiceName)
-	server.Run(handler, conf.ServiceName, conf.Port)
+	handler := handlers.NewServiceHandler()
+	err = server.Run(handler, conf.Port)
+	if err != nil {
+		logging.Error("server launch failed: %v", err)
+		os.Exit(1)
+	}
 }

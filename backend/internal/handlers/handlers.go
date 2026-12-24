@@ -17,14 +17,11 @@ type PingResponse struct {
 }
 
 type ServiceHandler struct {
-	ServiceName string
-	Count       int64
+	Count int64
 }
 
-func NewServiceHandler(serviceName string) *ServiceHandler {
-	return &ServiceHandler{
-		ServiceName: serviceName,
-	}
+func NewServiceHandler() *ServiceHandler {
+	return &ServiceHandler{}
 }
 
 func (s *ServiceHandler) Register(mux *http.ServeMux) {
@@ -35,8 +32,8 @@ func (s *ServiceHandler) ping(w http.ResponseWriter, r *http.Request) {
 	logging.Debug("Recieved ping request")
 	count := atomic.AddInt64(&s.Count, 1)
 	response := PingResponse{
-		ServiceName: s.ServiceName,
-		PodName:     responseutil.GetPodName(),
+		ServiceName: responseutil.ServiceName(),
+		PodName:     responseutil.PodName(),
 		Timestamp:   time.Now().Format(time.RFC3339),
 		Count:       count,
 	}

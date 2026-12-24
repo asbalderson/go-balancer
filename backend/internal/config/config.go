@@ -10,9 +10,8 @@ import (
 )
 
 type Config struct {
-	LogLevel    string `json:"loglevel"`
-	Port        int    `json:"port"`
-	ServiceName string `json:"name"`
+	LogLevel string `json:"loglevel"`
+	Port     int    `json:"port"`
 }
 
 func (conf *Config) LoadFromEnv() error {
@@ -22,11 +21,6 @@ func (conf *Config) LoadFromEnv() error {
 		conf.LogLevel = logLevel
 	}
 
-	serviceName, ok := os.LookupEnv("SERVICE_NAME")
-	if ok {
-		logging.Debug("Setting service name from environment")
-		conf.ServiceName = serviceName
-	}
 	portStr, ok := os.LookupEnv("SERVICE_PORT")
 	if ok {
 		port, err := strconv.Atoi(portStr)
@@ -52,10 +46,6 @@ func (conf *Config) Validate() error {
 	valid := true
 	if conf.Port == 0 {
 		logging.Error("Port Required, but unset")
-		valid = false
-	}
-	if conf.ServiceName == "" {
-		logging.Error("SeriveName required, but unset")
 		valid = false
 	}
 	if !valid {
