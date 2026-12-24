@@ -50,16 +50,20 @@ func NewBalanceHandler(
 }
 
 type BalancerDetails struct {
+	BackendName        string `json:"backendname"`
+	BackendPort        int    `json:"backendpot"`
+	ConnectedHosts     int    `json:"connectedhosts"`
 	LoadbalancerPort   int    `json:"loadbalancerport"`
 	LoadbalancerMethod string `json:"loadbalancermethod"`
-	ConnectedHosts     int    `json:"connectedhosts"`
 }
 
 func (bh *BalanceHandler) StatusDetails() any {
 	return BalancerDetails{
+		BackendName:        bh.BackendName,
+		BackendPort:        bh.BackendPort,
+		ConnectedHosts:     len(bh.Backends.GetAll()),
 		LoadbalancerPort:   bh.LoadbalancerPort,
 		LoadbalancerMethod: bh.LoadbalancerMethod,
-		ConnectedHosts:     len(bh.Backends.GetAll()),
 	}
 }
 

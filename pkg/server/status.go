@@ -14,11 +14,11 @@ type StatusDetailer interface {
 	StatusDetails() any
 }
 
-func getStatus(serviceName string, startTime string) StatusResponse {
+func getStatus(startTime string) StatusResponse {
 	return StatusResponse{
-		PodName:     responseutil.GetPodName(),
-		PodIP:       responseutil.GetPodIP(),
-		ServiceName: serviceName,
+		PodName:     responseutil.PodName(),
+		PodIP:       responseutil.PodIP(),
+		ServiceName: responseutil.ServiceName(),
 		StartTime:   startTime,
 	}
 }

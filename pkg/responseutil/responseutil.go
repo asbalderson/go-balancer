@@ -8,7 +8,7 @@ import (
 	"pkg/logging"
 )
 
-func GetPodIP() string {
+func PodIP() string {
 	podip, ok := os.LookupEnv("POD_IP")
 	if !ok {
 		logging.Warning("POD_IP not found, using 127.0.0.1")
@@ -17,7 +17,7 @@ func GetPodIP() string {
 	return podip
 }
 
-func GetPodName() string {
+func PodName() string {
 	podname, ok := os.LookupEnv("POD_NAME")
 	if !ok {
 		hostname, err := os.Hostname()
@@ -28,6 +28,15 @@ func GetPodName() string {
 		podname = hostname
 	}
 	return podname
+}
+
+func ServiceName() string {
+	servicename, ok := os.LookupEnv("SERVICE_NAME")
+	if !ok {
+		servicename = "unknown"
+		logging.Warning("unable to determine service name, using unknown")
+	}
+	return servicename
 }
 
 func WriteJSON(w http.ResponseWriter, status int, data interface{}) {

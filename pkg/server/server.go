@@ -17,13 +17,13 @@ type RouteRegistrar interface {
 	Register(mux *http.ServeMux)
 }
 
-func Run(reg RouteRegistrar, serviceName string, port int) error {
+func Run(reg RouteRegistrar, port int) error {
 	mux := http.NewServeMux()
 
 	startTime := time.Now().Format(time.RFC3339)
 	detailer, ok := reg.(StatusDetailer)
 	status := func(w http.ResponseWriter, r *http.Request) {
-		serverStatus := getStatus(serviceName, startTime)
+		serverStatus := getStatus(startTime)
 		if ok {
 			serverStatus.Details = detailer.StatusDetails()
 		}
