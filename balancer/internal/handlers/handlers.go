@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -67,20 +68,29 @@ func (bh *BalanceHandler) StatusDetails() any {
 	}
 }
 
-func (bh *BalanceHandler) selectBackend(requests int) discovery.Backend {
-	return bh.Strategy.Next(bh.Backends.GetAll(), requests)
+func (bh *BalanceHandler) selectBackend(requests int) (discovery.Backend, error) {
+	backends := bh.Backends.GetAll()
+	if len(backends) == 0 {
+		logging.Error("no backends connected")
+		return discovery.Backend{}, fmt.Errorf("no backends connected")
+	}
+	return bh.Strategy.Next(backends, requests), nil
 }
 
 func (bh *BalanceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/next-backend", bh.nextBackend)
-	mux.Handle("/", bh.Proxy)
+	mux.HandleFunc("/", bh.forward)
 }
 
 func (bh *BalanceHandler) nextBackend(w http.ResponseWriter, r *http.Request) {
 	bh.mu.RLock()
 	requests := bh.Requests
 	bh.mu.RUnlock()
-	backend := bh.selectBackend(requests)
+	backend, err := bh.selectBackend(requests)
+	if err != nil {
+		http.Error(w, "error selecting a backend", http.StatusServiceUnavailable)
+		return
+	}
 
 	host := fmt.Sprintf("%s:%d", backend.Address, bh.BackendPort)
 
@@ -90,24 +100,53 @@ func (bh *BalanceHandler) nextBackend(w http.ResponseWriter, r *http.Request) {
 	responseutil.WriteJSON(w, http.StatusOK, next)
 }
 
+type contextKey struct{}
+
+var backendKey = contextKey{}
+
+func withBackend(ctx context.Context, backend discovery.Backend) context.Context {
+	return context.WithValue(ctx, backendKey, backend)
+}
+
+func backendFromContext(ctx context.Context) (discovery.Backend, bool) {
+	backend, ok := ctx.Value(backendKey).(discovery.Backend)
+	return backend, ok
+}
+
+func (bh *BalanceHandler) forward(w http.ResponseWriter, r *http.Request) {
+	// Increment first, so each request has a unique number even on failure.
+	bh.mu.Lock()
+	bh.Requests++
+	requests := bh.Requests
+	bh.mu.Unlock()
+	// TODO: we figure out and error here if there is no backend
+	backend, err := bh.selectBackend(requests)
+	if err != nil {
+		http.Error(w, "error selecting a backend", http.StatusServiceUnavailable)
+		return
+	}
+	rWithContext := r.WithContext(withBackend(r.Context(), backend))
+	bh.Proxy.ServeHTTP(w, rWithContext)
+}
+
 func (bh *BalanceHandler) createProxy() {
 	bh.Proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			bh.mu.Lock()
-			bh.Requests++
-			requests := bh.Requests
-			bh.mu.Unlock()
-			backend := bh.selectBackend(requests)
+			backend, ok := backendFromContext(pr.In.Context())
+			if !ok {
+				logging.Error("failed to parse backend from context")
+				return
+			}
 			host := fmt.Sprintf("%s:%d", backend.Address, bh.BackendPort)
 			url, err := url.Parse(fmt.Sprintf("http://%s", host))
 			if err != nil {
-				logging.Error("Failed to parse the url from %v", host)
-				//TODO do something since the next part of the code will fail if we dont break or exit
+				logging.Error("failed to parse the url from %v", host)
+				return
 			}
 			pr.SetURL(url)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			logging.Error("Proxy error: %v", err)
+			logging.Error("proxy error: %v", err)
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}

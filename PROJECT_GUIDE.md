@@ -10,9 +10,9 @@ Build a working load balancer in Go deployed to Kubernetes (kind) to learn:
 ## Project Status
 
 ### Phase 1: Backend Service - COMPLETE
-- Backend HTTP service with `/status` and `/ping` endpoints
+- Backend HTTP service with `/ping` endpoint (`/status` now provided by `pkg/server`)
 - Config loaded from JSON file with env var overrides
-- Pod metadata exposed via Downward API (POD_NAME, POD_IP)
+- Pod metadata exposed via Downward API (POD_NAME, POD_IP, SERVICE_NAME from the `app` label)
 - Deployed to kind with 3 replicas behind ClusterIP service
 - Atomic request counter on `/ping`
 
@@ -31,15 +31,24 @@ Build a working load balancer in Go deployed to Kubernetes (kind) to learn:
 - Backend accessible only through balancer (ClusterIP)
 - Makefile targets for build, deploy, update, and test workflows
 
-### Phase 3a: Shared Libraries - IN PROGRESS
+### Phase 3a: Shared Libraries - COMPLETE
 - `pkg/logging/` — leveled logging (DEBUG, INFO, WARN, ERROR)
 - `pkg/config/` — `ConfigLoader` interface, shared `Load()` orchestrator, `LoadJsonConfig` helper
 - Both backend and balancer use shared packages
 - 12-factor config pattern: file defaults, env var overrides
-- Still TODO: `pkg/handlers/` — shared `WriteJSON`, `GetPodName`, server startup (see Phase 3b)
 
-### Phase 2c: Testing - IN PROGRESS
-Current focus. See details below.
+### Phase 3b: Shared Server & Status - COMPLETE
+- `pkg/server/` — `Run(reg, port)` with standard timeouts, signal handling, graceful shutdown; serves `/status` for every service
+- `pkg/responseutil/` — `WriteJSON`, `PodName`, `PodIP`, `ServiceName`
+- Optional `StatusDetailer` interface lets a service add extra `/status` details (balancer does, backend doesn't)
+- See Phase 3b section below for details and remaining cleanup
+
+### Phase 2c: Testing - SHELVED
+Deliberately deferred in favour of implementation work. Test files are currently broken in backend and balancer. See details below.
+
+### Known Issues
+- **Zero backends panics:** `RoundRobin.Next` does `requests % len(backends)` — divide by zero when no backends exist. `net/http` recovers per request, but every request drops its connection with a stack trace instead of returning `503`.
+- **`Rewrite` can't fail:** URL parse error in `Rewrite` has a `TODO` and continues anyway. Same root cause as above: `Rewrite` has no way to say "no backend". Fix by choosing the backend before the proxy runs, in a wrapper that can return `503` itself — the same wrapper Phase 4b's open-call tracking needs.
 
 ---
 
@@ -54,7 +63,7 @@ go-balancer/
 │   │   ├── config/config_test.go      # BROKEN — needs rewrite
 │   │   ├── config/testdata/           # Test fixtures (valid + invalid JSON)
 │   │   ├── discovery/discovery.go     # K8s endpoint watching, BackendList
-│   │   ├── handlers/handlers.go       # BalanceHandler, proxy, routes
+│   │   ├── handlers/handlers.go       # BalanceHandler, proxy, routes, StatusDetails
 │   │   ├── handlers/handlers_test.go  # BROKEN — needs rewrite
 │   │   └── strategy/strategy.go       # Strategy interface, RoundRobin
 │   ├── Dockerfile
@@ -67,8 +76,8 @@ go-balancer/
 │   │   ├── config/config.go           # Config struct, LoadFromFile/Env/Validate
 │   │   ├── config/config_test.go      # BROKEN — needs rewrite
 │   │   ├── config/testdata/           # Test fixtures
-│   │   ├── handlers/handlers.go       # ServiceHandler, /status, /ping
-│   │   └── handlers/handlers_test.go  # WORKING (5 tests passing)
+│   │   ├── handlers/handlers.go       # ServiceHandler, /ping
+│   │   └── handlers/handlers_test.go  # BROKEN — /status tests reference removed code
 │   ├── Dockerfile
 │   ├── go.mod / go.sum
 │   └── config.json
@@ -76,6 +85,9 @@ go-balancer/
 ├── pkg/                               # Shared packages
 │   ├── config/config.go               # ConfigLoader interface, Load(), LoadJsonConfig
 │   ├── logging/logging.go             # Leveled logging (Debug/Info/Warning/Error)
+│   ├── responseutil/responseutil.go   # WriteJSON, PodName, PodIP, ServiceName
+│   ├── server/server.go               # RouteRegistrar interface, Run()
+│   ├── server/status.go               # /status: StatusResponse, StatusDetailer interface
 │   └── go.mod
 │
 ├── k8s/                               # Kubernetes manifests
@@ -104,11 +116,10 @@ go-balancer/
 ```json
 {
   "loglevel": "debug",
-  "port": 8080,
-  "name": "backend"
+  "port": 8080
 }
 ```
-Env overrides: `SERVICE_NAME`, `SERVICE_PORT`, `LOG_LEVEL`
+Env overrides: `SERVICE_PORT`, `LOG_LEVEL`
 
 **Balancer** (`/etc/balancer/config.json`):
 ```json
@@ -121,6 +132,13 @@ Env overrides: `SERVICE_NAME`, `SERVICE_PORT`, `LOG_LEVEL`
 }
 ```
 Env overrides: `BACKEND_NAME`, `BACKEND_PORT`, `LOADBALANCER_PORT`, `LOADBALANCER_METHOD`, `LOG_LEVEL`
+
+**Pod identity (both services, not config):** Downward API env vars read by `pkg/responseutil`:
+- `POD_NAME` ← `metadata.name`
+- `POD_IP` ← `status.podIP`
+- `SERVICE_NAME` ← `metadata.labels['app']` (informational only, falls back to `unknown`)
+
+Rule of thumb: config holds values the service needs to *work* (validated, fail fast). Identity the platform already knows comes from the platform.
 
 ---
 
@@ -143,10 +161,29 @@ ConfigLoader interface → LoadFromFile(path) / LoadFromEnv() / Validate()
 ```
 Shared `Load(conf, paths)` orchestrates: try files → env overrides → validate.
 
+### RouteRegistrar + Run (pkg/server/)
+```
+Run(reg RouteRegistrar, port)
+    ├── registers /status (common fields + optional details)
+    ├── reg.Register(mux)        → service adds its own routes
+    └── serve, wait for signal, graceful shutdown, return error
+```
+Interfaces are defined where they're used (in `pkg/server`), and satisfied implicitly — handlers don't import `pkg/server`.
+
+### StatusDetailer — optional interface (pkg/server/status.go)
+```
+Run type-asserts once: detailer, ok := reg.(StatusDetailer)
+    ok == true  → /status includes "details": StatusDetails()
+    ok == false → /status has common fields only (details omitted via omitempty)
+```
+- Balancer implements `StatusDetails() any` (backend name, connected hosts, port, method); backend doesn't.
+- Method signature must match *exactly* (return type `any`, not a concrete type) or the assertion silently fails.
+- Guard: a compile-time interface satisfaction check in the balancer turns a silent mismatch into a build error.
+
 ### Request Flow (balancer)
 ```
 Client → Balancer (port 30081)
-         ├── /status        → handler returns balancer metadata
+         ├── /status        → pkg/server: common fields + balancer StatusDetails
          ├── /next-backend  → handler calls selectBackend(), returns JSON
          └── /*             → ReverseProxy
                                 └── Rewrite closure calls selectBackend()
@@ -170,14 +207,18 @@ BackendList is thread-safe (RWMutex). `GetAll()` returns a copy of the slice.
 
 | Package | File | Status | Notes |
 |---------|------|--------|-------|
-| backend/handlers | handlers_test.go | PASSING (5 tests) | Tests /status, /ping, writeJSON |
+| backend/handlers | handlers_test.go | BROKEN | `NewServiceHandler` no longer takes a name; `/status` + `writeJSON` moved to pkg |
 | backend/config | config_test.go | BROKEN | Calls `LoadFromFile()` as package function, not method |
 | balancer/handlers | handlers_test.go | BROKEN | Copied from backend, references wrong types/functions |
 | balancer/config | config_test.go | BROKEN | Same issue as backend config tests |
 | balancer/strategy | (none) | MISSING | No tests yet |
 | balancer/discovery | (none) | MISSING | No tests yet |
 | pkg/config | (none) | MISSING | No tests yet |
+| pkg/server | (none) | MISSING | Good `httptest` target: `/status` with and without `StatusDetailer` |
+| pkg/responseutil | (none) | MISSING | Moved from backend handler tests (`WriteJSON`, pod helpers) |
 | pkg/logging | (none) | MISSING | No tests yet |
+
+**Why this matters even while shelved:** a test file that doesn't compile stops `go vet` and `golangci-lint` from checking the *whole package*, including non-test code. A broken balancer handler test file hid a real bug (`Register` with a value receiver copying the mutex) until the test file was moved aside.
 
 ### What Needs Doing
 
@@ -238,8 +279,8 @@ Start with BackendList tests (no K8s dependency), then tackle the informer tests
 2. **Backend config tests** — straightforward fix, familiar territory
 3. **Balancer config tests** — same pattern as backend
 4. **pkg/config tests** — tests the shared loader
-5. **Shared handler package (pkg/handlers/)** — extract common code, add functional options (see Phase 3b below)
-6. **Balancer handler tests** — more involved, needs BackendList setup. Do after shared handler refactor so tests target the final API
+5. **pkg/server + pkg/responseutil tests** — `/status` with and without details, `WriteJSON`, pod helpers with `t.Setenv`
+6. **Balancer handler tests** — more involved, needs BackendList setup
 7. **Discovery tests** — hardest, save for last
 
 ### Testing Patterns to Use
@@ -279,58 +320,26 @@ t.Setenv("BACKEND_NAME", "test-service")  // auto-cleaned up after test
 
 ---
 
-## Phase 3b: Shared Handler Package — PLANNED
+## Phase 3b: Shared Server & Status — COMPLETE
 
-**Focus:** Extract duplicated handler utilities into `pkg/handlers/`, introduce interfaces and functional options.
+**What was built:**
+- `pkg/server.Run(reg, port)` — replaces duplicated server setup in both `main.go` files. Standard timeouts, `select` on server error vs shutdown signal, `Shutdown` waits for in-flight requests before returning. Both mains log the error and `os.Exit(1)`.
+- `RouteRegistrar` interface — anything with `Register(*http.ServeMux)`. Handlers use pointer receivers (a value receiver copied the handler and its mutex, so `/next-backend` read a stale request count).
+- `/status` served by `pkg/server` for every service: pod name, pod IP, service name, start time (recorded in `Run`), plus optional `details`.
+- `StatusDetailer` optional interface + type assertion for service-specific details.
+- `pkg/responseutil` — shared `WriteJSON` and Downward API helpers.
+- Service name comes from the pod's `app` label (Downward API), not config.
 
-**Why now (after config/logging tests, before handler tests):**
-Handler tests should target the final API. Refactoring handlers first means you write tests once against the clean version, instead of writing tests then immediately breaking them with a refactor.
+**Design decisions (and why):**
+- **No base handler / inheritance.** Go reuses code with shared functions (logic), shared structs (data), and interfaces (varying behavior). Embedding is composition, not inheritance: no `super()`, no overriding.
+- **Shared routes are installed by the server**, like `healthz.InstallHandler` in Kubernetes or Prometheus `/metrics` — not by a base type.
+- **Optional interface over required method**, so services with nothing extra (backend) implement nothing.
+- **Functional options deferred.** No real need yet: `NewBalanceHandler` doesn't need them (all fields required, single caller — a params struct or passing config is simpler). The first real need is configurable `pkg/server` timeouts for long responses (Phase 4b).
 
-**Duplicated code between backend and balancer handlers:**
-- `writeJSON(w, status, data)` — identical in both
-- `getPodName()` — identical in both
-- JSON response pattern (set content-type, encode, handle errors)
-
-**Duplicated code between backend and balancer main.go:**
-- Server creation with identical timeouts (Read: 15s, Write: 15s, Idle: 60s)
-- Goroutine for `ListenAndServe`
-- Signal handling (`os.Interrupt`, `syscall.SIGTERM`)
-- Graceful shutdown with `context.WithTimeout`
-- The only differences: which handler gets created and which port it listens on
-
-**Extraction candidates for `pkg/handlers/`:**
-- `WriteJSON(w, status, data)` — shared JSON response helper
-- `GetPodName()` / `GetPodIP()` — Downward API helpers
-- Handler interface — common `Register(mux)` pattern both handlers share
-
-**Extraction candidates for `pkg/server/`:**
-- Server creation with standard timeouts
-- Signal handling + graceful shutdown
-- Could look something like: pass in a port and a handler that implements `Register(mux)`, get back a running server that shuts down cleanly
-- Both `main.go` files shrink to: load config, create handler, start server
-
-**Functional options pattern for constructors:**
-`NewBalanceHandler` currently takes 5 positional args and growing. Refactor to:
-```go
-handler := handlers.NewBalanceHandler(
-    handlers.WithBackendName("backend-service"),
-    handlers.WithBackendPort(8080),
-    handlers.WithStrategy("RoundRobin"),
-    handlers.WithBackends(backendList),
-)
-```
-Each `With...` function returns an `Option` type. The constructor applies defaults, then overrides with provided options. Benefits:
-- Readable at the call site (named parameters instead of positional)
-- Easy to add fields without breaking callers
-- Sensible defaults for optional fields
-- Cleaner test setup (only specify what matters for each test)
-
-**Success criteria:**
-- Both handlers use shared `WriteJSON`, `GetPodName`
-- Both `main.go` files use shared server startup
-- `NewBalanceHandler` uses functional options
-- All existing functionality preserved
-- Handler tests written against the final API
+**Remaining cleanup (optional):**
+- Extract the `/status` closure from `Run` into `registerStatus(mux, reg, ...)` in `status.go`
+- Move `PodName`/`PodIP`/`ServiceName` from `responseutil` into a `podinfo` package (they aren't response helpers)
+- `NewBalanceHandler` still takes 5 positional args — consider a params struct
 
 ---
 
